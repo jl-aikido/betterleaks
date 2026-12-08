@@ -1,9 +1,15 @@
 package rules
 
 import (
+	"strings"
+
 	"github.com/betterleaks/betterleaks/v2/config"
 	"github.com/betterleaks/betterleaks/v2/internal/rulebuilder"
 )
+
+const ovhContextTestAssignments = "application_key = \"eoStCxpP3EVXcbLq\"\n" +
+	"consumer_key = \"eoStCxpP3EVXcbLq-Jt4b8wsZpgsxTmN\"\n" +
+	"application_secret = \"eoStCxpP3EVXcbLq-Jt4b8wsZpgsxTmN\""
 
 var _ = rulebuilder.Add(config.Rule{
 	ID:          "ovh-application-key",
@@ -43,7 +49,7 @@ var _ = rulebuilder.Add(config.Rule{
 	ID:          "ovh-application-secret",
 	Confidence:  "high",
 	Description: "OVHcloud Application Secret - component of authenticated OVH API requests, which could allow unauthorized access to OVHcloud infrastructure when combined with Application and Consumer keys.",
-	Regex:       rulebuilder.Assignment([]string{"app(?:lication)?[_.-]{0,1}secret"}, `(?i)[A-Za-z0-9-]{32}`),
+	Regex:       `(?i)(?:app(?:lication)?[_.-]{0,1}secret)(?:[ \t\w.-]{0,20})[\s'"]{0,3}(?:=|>|:{1,3}=|\|\||:|=>|\?=|,)[\x60'"\s=]{0,5}([A-Za-z0-9-]{32})(?:\\?['"\x60]|[\s;)]|\\[nr]|$)`,
 	Keywords:    []string{"ovh"},
 	ValidateExpr: `let ts = time.nowUnix(); (let url = "https://api.us.ovhcloud.com/1.0/auth/details"; (let sig_payload = finding["secret"] + "+" + (components["ovh-consumer-key"]?.secret ?? "") + "+GET+" + url + "++" + ts; (let sig = "$1$" + hex.encode(crypto.sha1(bytes(sig_payload))); (let r = http.get(url, {
             "X-Ovh-Application": (components["ovh-application-key"]?.secret ?? ""),
@@ -66,7 +72,16 @@ var _ = rulebuilder.Add(config.Rule{
 			Within: "20L",
 		},
 	},
-	FilterExpr: `entropy(finding["secret"]) <= 3.0`,
+	// Offsets are bytes. Inspect at most 300 UTF-8 characters on either side:
+	// 1,200 bytes are enough, and the regex allows 297 characters plus "ovh".
+	FilterExpr: `entropy(finding["secret"]) <= 3.0 || (
+  let raw = finding["fragment_raw"];
+  let start = finding["match_start_idx"];
+  let end = finding["match_end_idx"];
+  !matchesAny(raw[start:end], ["(?i)ovh"]) &&
+  !matchesAny(raw[max(start - 1200, 0):start], ["(?is)ovh.{0,297}\\z"]) &&
+  !matchesAny(raw[end:end + 1200], ["(?is)\\A.{0,297}ovh"])
+)`,
 	Tests: []config.RuleTest{
 		{
 			Name:  "true positive 1",
@@ -89,6 +104,15 @@ var _ = rulebuilder.Add(config.Rule{
 				{Secret: "eoStCxpP3EVXcbLq-Jt4b8wsZpgsxTmN", ComponentSets: []map[string]string{{"ovh-application-key": "eoStCxpP3EVXcbLq", "ovh-consumer-key": "eoStCxpP3EVXcbLq-Jt4b8wsZpgsxTmN"}}},
 			},
 		},
+		{
+			Name:  "OVH context at 300 characters after the assignment",
+			Input: ovhContextTestAssignments + strings.Repeat("é", 297) + "OVH",
+			Expect: []config.ExpectedFinding{
+				{Secret: "eoStCxpP3EVXcbLq-Jt4b8wsZpgsxTmN", ComponentSets: []map[string]string{{"ovh-application-key": "eoStCxpP3EVXcbLq", "ovh-consumer-key": "eoStCxpP3EVXcbLq-Jt4b8wsZpgsxTmN"}}},
+			},
+		},
+		rulebuilder.NoMatch("OVH context at 301 characters after the assignment", ovhContextTestAssignments+strings.Repeat("é", 298)+"OVH"),
+		rulebuilder.NoMatch("OVH context before the window", "# OVH"+strings.Repeat("-", 300)+"\n"+ovhContextTestAssignments),
 		rulebuilder.NoMatch("false positive 1", `ovh_application_secret = "placeholder-secret"`),
 		rulebuilder.NoMatch("false positive 2", `OVH_APPLICATION_SECRET="example-secret-value"`),
 	},

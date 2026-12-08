@@ -1,12 +1,14 @@
 package rulebuilder
 
 import (
+	"regexp/syntax"
 	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/require"
 
 	"github.com/betterleaks/betterleaks/v2/config"
+	"github.com/betterleaks/betterleaks/v2/internal/assignment"
 	"github.com/betterleaks/betterleaks/v2/internal/ruletest"
 	"github.com/betterleaks/betterleaks/v2/regexp"
 	"github.com/betterleaks/betterleaks/v2/regexp/re2"
@@ -27,6 +29,53 @@ func TestCheckRule(t *testing.T) {
 	require.ErrorContains(t, checkRule(config.Rule{ID: "acme", Keywords: []string{"acme", "acme"}}), `duplicate keyword "acme"`)
 }
 
+func TestAssignmentDefaults(t *testing.T) {
+	ordinary := Assignment([]string{`fixture_(?:key|token)`}, `(?:abc|def)`)
+	parsed, err := syntax.Parse(ordinary, syntax.Perl)
+	require.NoError(t, err)
+	require.Equal(t, []string{"", assignment.IdentifierName, assignment.ValueName}, parsed.CapNames())
+	for _, tc := range []struct {
+		name, regex   string
+		value         int
+		skipReport    bool
+		wantValue     int
+		wantPromotion bool
+		wantError     bool
+	}{
+		{name: "default", regex: ordinary, wantValue: 2, wantPromotion: true},
+		{name: "explicit value group", regex: ordinary, value: 2, wantValue: 2, wantPromotion: true},
+		{name: "overridden value group", regex: ordinary, value: 1, wantError: true},
+		{name: "companion rule", regex: ordinary, skipReport: true, wantValue: 2},
+		{name: "token", regex: Token(`abc`)},
+		{name: "raw regex", regex: `(fixture)=(abc)(suffix)?`},
+		{name: "raw regex with custom value group", regex: `(prefix)(fixture)=(abc)`, value: 3, wantValue: 3},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rule := config.Rule{ID: "fixture", Regex: tc.regex, ValueGroup: tc.value, SkipReport: tc.skipReport}
+			err := setAssignmentDefaults(&rule)
+			if tc.wantError {
+				require.ErrorContains(t, err, "uses valueGroup 2")
+				return
+			}
+			require.NoError(t, err)
+			require.NoError(t, rule.Validate())
+			require.Equal(t, tc.wantValue, rule.ValueGroup)
+			require.Equal(t, tc.wantPromotion, rule.PromoteFromGeneric)
+		})
+	}
+}
+
+func TestAssignmentRejectsExtraCaptures(t *testing.T) {
+	for _, tc := range []struct{ identifier, value string }{
+		{`fixture_(key|token)`, `abc`},
+		{`fixture`, `(?P<prefix>abc)def`},
+	} {
+		require.Panics(t, func() {
+			Assignment([]string{tc.identifier}, tc.value)
+		})
+	}
+}
+
 // TestTokenContexts checks the shared regex wrappers once across common
 // assignment syntaxes, so individual rules only need to test their format.
 func TestTokenContexts(t *testing.T) {
@@ -40,7 +89,9 @@ func TestTokenContexts(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			cfg := baseConfig()
-			cfg.Rules = []config.Rule{{ID: "wrapper", Regex: tc.regex, Keywords: []string{"tok_"}}}
+			rule := config.Rule{ID: "wrapper", Regex: tc.regex, Keywords: []string{"tok_"}}
+			require.NoError(t, setAssignmentDefaults(&rule))
+			cfg.Rules = []config.Rule{rule}
 			for _, engine := range engines {
 				runner, err := ruletest.New(cfg, engine)
 				require.NoError(t, err)

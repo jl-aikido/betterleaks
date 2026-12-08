@@ -260,8 +260,19 @@ Each `[[rules]]` entry can use:
 - `valueGroup`: capture group used for `match.value`, which may be a secret or
   a non-secret component. Positive values are 1-based capture group indexes.
   Zero (the default) selects the first non-empty capture group, falling back to
-  `match.full` if none exists. An explicitly selected group that does not
-  participate produces an empty value.
+  `match.full` if none exists. If both reserved assignment captures are present,
+  the default selects `assignment_value`. An explicitly selected group that
+  does not participate produces an empty value.
+- `promoteToSpecific`: allow otherwise reported findings from this rule to be
+  promoted to a higher-specificity rule. The built-in `generic-api-key` rule
+  enables it. Default: `false`.
+- `promoteFromGeneric`: allow this rule to take ownership of an eligible finding
+  when its exact value appears in a provider credential field of a call, object,
+  YAML block, or TOML table. The regex must have separate named captures
+  `assignment_identifier` and `assignment_value`; if set, `valueGroup` must
+  select `assignment_value`. These names are reserved and do not appear in
+  `finding.captures`. The destination's keywords, path, filters, and components
+  still apply. Companion-only rules do not participate. Default: `false`.
 - `specificity`: precedence among overlapping source matches when the higher
   rule's value contains the lower rule's value; higher numbers win (default `0`).
   Locations cover full matches, and decoded matches can cover an entire encoded

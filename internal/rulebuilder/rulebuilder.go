@@ -46,23 +46,39 @@ func Config() (*config.Config, error) {
 	cfg := baseConfig()
 	files := make(map[string]string, len(registered))
 	for _, r := range registered {
-		if previous, ok := files[r.rule.ID]; ok {
-			return nil, fmt.Errorf("%s: rule %q is already defined in %s", r.file, r.rule.ID, previous)
+		rule := r.rule
+		if previous, ok := files[rule.ID]; ok {
+			return nil, fmt.Errorf("%s: rule %q is already defined in %s", r.file, rule.ID, previous)
 		}
-		if err := r.rule.Validate(); err != nil {
+		if err := setAssignmentDefaults(&rule); err != nil {
 			return nil, fmt.Errorf("%s: %w", r.file, err)
 		}
-		if err := checkRule(r.rule); err != nil {
+		if err := rule.Validate(); err != nil {
 			return nil, fmt.Errorf("%s: %w", r.file, err)
 		}
-		files[r.rule.ID] = r.file
-		cfg.Rules = append(cfg.Rules, r.rule)
+		if err := checkRule(rule); err != nil {
+			return nil, fmt.Errorf("%s: %w", r.file, err)
+		}
+		files[rule.ID] = r.file
+		cfg.Rules = append(cfg.Rules, rule)
 	}
 	slices.SortFunc(cfg.Rules, func(a, b config.Rule) int { return strings.Compare(a.ID, b.ID) })
 	if err := cfg.Validate(); err != nil {
 		return nil, err
 	}
 	return cfg, nil
+}
+
+func setAssignmentDefaults(rule *config.Rule) error {
+	if _, ok := assignmentRegexes.Load(rule.Regex); !ok {
+		return nil
+	}
+	if rule.ValueGroup != 0 && rule.ValueGroup != assignmentValueGroup {
+		return fmt.Errorf("%s: Assignment uses valueGroup 2; use a custom regex to select a different group", rule.ID)
+	}
+	rule.ValueGroup = assignmentValueGroup
+	rule.PromoteFromGeneric = !rule.SkipReport
+	return nil
 }
 
 // File reports the file that registered rule id, for test failures.

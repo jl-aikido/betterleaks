@@ -23,18 +23,16 @@ var _ = rulebuilder.Add(config.Rule{
 	ID:          "hashicorp-tf-password",
 	Confidence:  "medium",
 	Description: "Identified a HashiCorp Terraform password field, risking unauthorized infrastructure configuration and security breaches.",
-	Regex:       rulebuilder.Assignment([]string{"administrator_login_password", "password"}, `(?i)"[a-z0-9=_\-]{8,20}"`),
+	Regex:       rulebuilder.Assignment([]string{"administrator_login_password"}, `(?i)"[a-z0-9=_\-]{8,20}"`),
 	Path:        `(?i)\.(?:tf|hcl)$`,
-	Keywords:    []string{"administrator_login_password", "password"},
+	Keywords:    []string{"administrator_login_password"},
 	FilterExpr:  `entropy(finding["secret"]) <= 2.0`,
 	Tests: []config.RuleTest{
 		{
-			Name:       "true positive 1",
+			Name:       "unqualified password",
 			Input:      `password       = "rootpasswd"`,
 			Attributes: map[string]string{"path": "file.hcl"},
-			Expect: []config.ExpectedFinding{
-				{Secret: `"rootpasswd"`},
-			},
+			Expect:     []config.ExpectedFinding{},
 		},
 		{
 			Name:       "true positive 2",

@@ -268,6 +268,13 @@ func appendHashRule(data []byte, rule Rule) []byte {
 	data = appendHashString(data, rule.Description)
 	data = appendHashString(data, rule.Regex)
 	data = appendHashString(data, rule.Path)
+	// Negative markers cannot be confused with a valid value group.
+	if rule.PromoteFromGeneric {
+		data = binary.AppendVarint(data, -1)
+	}
+	if rule.PromoteToSpecific {
+		data = binary.AppendVarint(data, -2)
+	}
 	data = binary.AppendVarint(data, int64(rule.ValueGroup))
 	data = appendHashStrings(data, rule.Keywords)
 	data = appendHashStrings(data, rule.Tags)

@@ -59,9 +59,10 @@ func genericCredential() config.Rule {
 	// a discarded match could have already consumed the next element's secret.
 	xmlIdentifier := `<[\w.:-]{0,64}(?:` + identifiers + `)[\w.:-]{0,20}` + xmlOpeningTagEnd
 	r := config.Rule{
-		ID:          "generic-api-key",
-		Confidence:  "low",
-		Description: "Detected a Generic API Key, potentially exposing access to various services and sensitive operations.",
+		ID:                "generic-api-key",
+		Confidence:        "low",
+		Description:       "Detected a Generic API Key, potentially exposing access to various services and sensitive operations.",
+		PromoteToSpecific: true,
 		Regex: `(?i)(?:` + identifier + operator + `|` + xmlIdentifier + `)` + structuredValuePrefix + `(?:<!\[CDATA\[)?` +
 			`[\x60'"\s=]{0,5}(` + token + `)(?:\\?['"\x60]|[\s;]|` + xmlClosingTag + `|\]\]>|\\[nr]|$)`,
 		Keywords: []string{

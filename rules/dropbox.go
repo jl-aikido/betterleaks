@@ -31,7 +31,7 @@ var _ = rulebuilder.Add(config.Rule{
 	ID:          "dropbox-long-lived-api-token",
 	Confidence:  "high",
 	Description: "Found a Dropbox long-lived API token, risking prolonged unauthorized access to cloud storage and sensitive data.",
-	Regex:       rulebuilder.Assignment([]string{"dropbox"}, `(?i)[a-z0-9]{11}(AAAAAAAAAA)[a-z0-9\-_=]{43}`),
+	Regex:       rulebuilder.Assignment([]string{"dropbox"}, `(?i)[a-z0-9]{11}AAAAAAAAAA[a-z0-9\-_=]{43}`),
 	Keywords:    []string{"dropbox"},
 	FilterExpr:  `entropy(finding["secret"]) < 3.5 || tokenRatio(finding["secret"]) >= 2.5`,
 	Tests:       []config.RuleTest{},

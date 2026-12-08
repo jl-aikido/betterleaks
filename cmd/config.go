@@ -339,22 +339,24 @@ type configView struct {
 }
 
 type ruleView struct {
-	ID          string               `toml:"id"`
-	Description string               `toml:"description,omitempty"`
-	Path        string               `toml:"path,omitempty"`
-	Regex       string               `toml:"regex,omitempty"`
-	ValueGroup  int                  `toml:"valueGroup,omitempty"`
-	Keywords    []string             `toml:"keywords,omitempty"`
-	Tags        []string             `toml:"tags,omitempty"`
-	Specificity int                  `toml:"specificity,omitempty"`
-	Confidence  string               `toml:"confidence,omitempty"`
-	Components  []componentView      `toml:"components,omitempty"`
-	Validate    string               `toml:"validate,omitempty"`
-	Analyze     string               `toml:"analyze,omitempty"`
-	Revoke      string               `toml:"revoke,omitempty"`
-	SkipReport  bool                 `toml:"skipReport,omitempty"`
-	Filter      string               `toml:"filter,omitempty"`
-	Tests       []configpkg.RuleTest `toml:"tests,omitempty"`
+	ID                 string               `toml:"id"`
+	Description        string               `toml:"description,omitempty"`
+	Path               string               `toml:"path,omitempty"`
+	Regex              string               `toml:"regex,omitempty"`
+	ValueGroup         int                  `toml:"valueGroup,omitempty"`
+	PromoteFromGeneric bool                 `toml:"promoteFromGeneric,omitempty"`
+	PromoteToSpecific  bool                 `toml:"promoteToSpecific,omitempty"`
+	Keywords           []string             `toml:"keywords,omitempty"`
+	Tags               []string             `toml:"tags,omitempty"`
+	Specificity        int                  `toml:"specificity,omitempty"`
+	Confidence         string               `toml:"confidence,omitempty"`
+	Components         []componentView      `toml:"components,omitempty"`
+	Validate           string               `toml:"validate,omitempty"`
+	Analyze            string               `toml:"analyze,omitempty"`
+	Revoke             string               `toml:"revoke,omitempty"`
+	SkipReport         bool                 `toml:"skipReport,omitempty"`
+	Filter             string               `toml:"filter,omitempty"`
+	Tests              []configpkg.RuleTest `toml:"tests,omitempty"`
 }
 
 type componentView struct {
@@ -373,21 +375,23 @@ func renderConfig(cfg *configpkg.Config) configView {
 	}
 	for _, rule := range cfg.Rules {
 		rv := ruleView{
-			ID:          rule.ID,
-			Description: rule.Description,
-			Path:        rule.Path,
-			Regex:       rule.Regex,
-			ValueGroup:  rule.ValueGroup,
-			Keywords:    rule.Keywords,
-			Tags:        rule.Tags,
-			Specificity: rule.Specificity,
-			Confidence:  rule.Confidence,
-			Validate:    rule.ValidateExpr,
-			Analyze:     rule.AnalyzeExpr,
-			Revoke:      rule.RevokeExpr,
-			SkipReport:  rule.SkipReport,
-			Filter:      rule.FilterExpr,
-			Tests:       rule.Tests,
+			ID:                 rule.ID,
+			Description:        rule.Description,
+			Path:               rule.Path,
+			Regex:              rule.Regex,
+			ValueGroup:         rule.ValueGroup,
+			PromoteFromGeneric: rule.PromoteFromGeneric,
+			PromoteToSpecific:  rule.PromoteToSpecific,
+			Keywords:           rule.Keywords,
+			Tags:               rule.Tags,
+			Specificity:        rule.Specificity,
+			Confidence:         rule.Confidence,
+			Validate:           rule.ValidateExpr,
+			Analyze:            rule.AnalyzeExpr,
+			Revoke:             rule.RevokeExpr,
+			SkipReport:         rule.SkipReport,
+			Filter:             rule.FilterExpr,
+			Tests:              rule.Tests,
 		}
 		for _, component := range rule.Components {
 			rv.Components = append(rv.Components, componentView{
@@ -420,6 +424,8 @@ func renderConfigTOML(view configView) string {
 		writeString(&b, "path", rule.Path)
 		writeString(&b, "regex", rule.Regex)
 		writeInt(&b, "valueGroup", rule.ValueGroup)
+		writeBool(&b, "promoteFromGeneric", rule.PromoteFromGeneric)
+		writeBool(&b, "promoteToSpecific", rule.PromoteToSpecific)
 		writeStrings(&b, "keywords", rule.Keywords)
 		writeStrings(&b, "tags", rule.Tags)
 		writeInt(&b, "specificity", rule.Specificity)

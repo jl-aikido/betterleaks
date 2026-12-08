@@ -134,6 +134,25 @@ func TestHashes(t *testing.T) {
 	assert.NotEqual(t, wantRule, gotRule)
 }
 
+func TestPromotionAffectsHashes(t *testing.T) {
+	cfg := &Config{Rules: []Rule{{ID: "test", Regex: `(?P<assignment_identifier>vendor)=(?P<assignment_value>value)`, ValueGroup: 2}}}
+	configHash := cfg.Hash()
+	ruleHash, err := cfg.RuleHash("test")
+	require.NoError(t, err)
+	cfg.Rules[0].PromoteFromGeneric = true
+	assert.NotEqual(t, configHash, cfg.Hash())
+	targetHash, err := cfg.RuleHash("test")
+	require.NoError(t, err)
+	assert.NotEqual(t, ruleHash, targetHash)
+	cfg.Rules[0].PromoteFromGeneric = false
+	cfg.Rules[0].PromoteToSpecific = true
+	assert.NotEqual(t, configHash, cfg.Hash())
+	sourceHash, err := cfg.RuleHash("test")
+	require.NoError(t, err)
+	assert.NotEqual(t, ruleHash, sourceHash)
+	assert.NotEqual(t, targetHash, sourceHash)
+}
+
 func TestHashEncoding(t *testing.T) {
 	for _, tc := range []struct {
 		name string

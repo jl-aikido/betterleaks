@@ -6,6 +6,7 @@ import (
 	"regexp/syntax"
 	"strings"
 
+	"github.com/betterleaks/betterleaks/v2/internal/assignment"
 	"github.com/betterleaks/betterleaks/v2/internal/confidence"
 	"github.com/betterleaks/betterleaks/v2/internal/contextwindow"
 )
@@ -21,9 +22,17 @@ type Rule struct {
 	// ValueGroup selects the capture group used for Match.Value.
 	// Positive values are 1-based capture group indexes.
 	// Zero selects the first non-empty capture group, falling back to
-	// Match.Full if none exists. An explicitly selected group that
-	// does not participate produces an empty value.
+	// Match.Full if none exists, except that reserved assignment captures
+	// select the named value. An explicitly selected group that does not
+	// participate produces an empty value.
 	ValueGroup int `toml:"valueGroup"`
+
+	// PromoteFromGeneric lets this rule take ownership of a less specific
+	// finding when the value is confirmed in a provider credential field.
+	PromoteFromGeneric bool `toml:"promoteFromGeneric,omitempty"`
+	// PromoteToSpecific lets a matching, more specific rule take ownership of
+	// this rule's reported findings.
+	PromoteToSpecific bool `toml:"promoteToSpecific,omitempty"`
 
 	// Regex is a Go regular expression pattern used to detect secrets.
 	// An empty pattern disables content matching. Scanner owns compilation.
@@ -138,19 +147,8 @@ func (r *Rule) Validate() error {
 		return fmt.Errorf("%s: invalid confidence %q (expected low, medium, or high)", r.ID, r.Confidence)
 	}
 
-	maxCapture, err := r.validatePatterns()
-	if err != nil {
+	if err := r.validatePatterns(); err != nil {
 		return err
-	}
-
-	if r.ValueGroup < 0 {
-		return fmt.Errorf("%s: invalid regex value group %d, must be non-negative", r.ID, r.ValueGroup)
-	}
-	if r.Regex == "" && r.ValueGroup != 0 {
-		return fmt.Errorf("%s: regex value group %d requires a regex", r.ID, r.ValueGroup)
-	}
-	if r.Regex != "" && r.ValueGroup > maxCapture {
-		return fmt.Errorf("%s: invalid regex value group %d, max regex value group %d", r.ID, r.ValueGroup, maxCapture)
 	}
 	if strings.TrimSpace(r.AnalyzeExpr) != "" && strings.TrimSpace(r.ValidateExpr) == "" {
 		return fmt.Errorf("%s: analyze expression requires a validate expression", r.ID)
@@ -180,25 +178,42 @@ func (r *Rule) Validate() error {
 	return r.validateTests()
 }
 
-// validatePatterns checks syntax without creating runtime regex objects.
-// Translation also calls it before merging to reject invalid definitions even
-// when a later duplicate or extension would replace their patterns.
-func (r *Rule) validatePatterns() (int, error) {
+// validatePatterns checks regex syntax and capture indexes without compiling a matcher.
+func (r *Rule) validatePatterns() error {
 	if r.Path != "" {
 		if _, err := syntax.Parse(r.Path, syntax.Perl); err != nil {
-			return 0, fmt.Errorf("%s: invalid path regex %q: %w", r.ID, r.Path, err)
+			return fmt.Errorf("%s: invalid path regex %q: %w", r.ID, r.Path, err)
 		}
 	}
-	maxCapture := 0
+	var parsed *syntax.Regexp
 	if r.Regex != "" {
-		parsed, err := syntax.Parse(r.Regex, syntax.Perl)
+		var err error
+		parsed, err = syntax.Parse(r.Regex, syntax.Perl)
 		if err != nil {
-			return 0, fmt.Errorf("%s: invalid regex %q: %w", r.ID, r.Regex, err)
+			return fmt.Errorf("%s: invalid regex %q: %w", r.ID, r.Regex, err)
 		}
-		maxCapture = parsed.MaxCap()
 	}
-
-	return maxCapture, nil
+	if r.ValueGroup < 0 {
+		return fmt.Errorf("%s: invalid regex value group %d, must be non-negative", r.ID, r.ValueGroup)
+	}
+	if parsed == nil {
+		if r.ValueGroup != 0 {
+			return fmt.Errorf("%s: regex value group %d requires a regex", r.ID, r.ValueGroup)
+		}
+		if r.PromoteFromGeneric || r.PromoteToSpecific {
+			return fmt.Errorf("%s: promotion requires a regex", r.ID)
+		}
+		return nil
+	}
+	if maxCapture := parsed.MaxCap(); r.ValueGroup > maxCapture {
+		return fmt.Errorf("%s: invalid regex value group %d, max regex value group %d", r.ID, r.ValueGroup, maxCapture)
+	}
+	if r.PromoteFromGeneric {
+		if err := assignment.ValidatePromotion(parsed, r.ValueGroup); err != nil {
+			return fmt.Errorf("%s: promoteFromGeneric %w", r.ID, err)
+		}
+	}
+	return nil
 }
 
 func (r *Rule) validateTests() error {

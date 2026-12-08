@@ -210,7 +210,7 @@ var _ = rulebuilder.Add(config.Rule{
 	ID:           "github-app-client-secret",
 	Confidence:   "medium",
 	Description:  "Detected a GitHub Client Secret, which may compromise GitHub New OAuth or New/Legacy GitHub App integrations.",
-	Regex:        rulebuilder.Assignment([]string{"(?:client)?[_.-]?(?:token|key|secret|password)"}, `[0-9a-fA-F]{40}`),
+	Regex:        `(?i:(?:(?:client)?[_.-]?(?:token|key|secret|password))(?:[ \t\w.-]{0,20})[\s'"]{0,3})(?:=|>|:{1,3}=|\|\||:|=>|\?=|,)[\x60'"\s=]{0,5}([0-9a-fA-F]{40})(?:\\?['"\x60]|[\s;)]|\\[nr]|$)`,
 	Keywords:     []string{"iv1.", "iv23", "ov23"},
 	Components:   []config.Component{{RuleID: "github-app-client-id", Optional: false, Within: "5L"}},
 	ValidateExpr: githubClientSecretValidateExpr("github-app-client-id"),

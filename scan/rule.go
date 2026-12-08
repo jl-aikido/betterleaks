@@ -24,6 +24,8 @@ type compiledRule struct {
 	pathSuffixes  []string
 	filter        exprruntime.Program
 	components    []compiledComponent
+
+	promotion *assignmentPromotion
 }
 
 type compiledComponent struct {

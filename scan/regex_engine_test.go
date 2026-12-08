@@ -194,6 +194,50 @@ func (e failingEngine) Compile(pattern string) (regexp.CompiledRegexp, error) {
 	return regexp.Stdlib{}.Compile(pattern)
 }
 
+func TestPromotionKeepsGenericWhenConfirmationFails(t *testing.T) {
+	s, err := scan.New(&config.Config{Rules: []config.Rule{
+		{ID: "provider", Regex: `(?P<assignment_identifier>Vendor)=(?P<assignment_value>fixture_value)`, PromoteFromGeneric: true, ValueGroup: 2, Keywords: []string{"vendor"}},
+		{ID: "generic-test", Regex: `token="(fixture_value)"`, Specificity: -10, PromoteToSpecific: true},
+	}}, scan.WithRegexEngine(failingEngine{pattern: `\A(?:fixture_value)\z`, err: errors.New("unsupported shape")}))
+	require.NoError(t, err)
+	findings := s.ScanString(`Vendor(token="fixture_value")`)
+	require.Len(t, findings, 1)
+	require.Equal(t, "generic-test", findings[0].RuleID)
+}
+
+func TestPromotionChecksLengthBeforeCompiling(t *testing.T) {
+	const provider = `(?P<assignment_identifier>Vendor)=(?P<assignment_value>[é]{2,3})`
+	const source = `token="([^"]+)"`
+	cfg := &config.Config{Rules: []config.Rule{
+		{ID: "provider", Regex: provider, PromoteFromGeneric: true},
+		{ID: "source", Regex: source, PromoteToSpecific: true, Specificity: -10},
+	}}
+	for _, tc := range []struct {
+		name    string
+		options []scan.Option
+	}{
+		{name: "lazy"},
+		{name: "precompiled direct rules", options: []scan.Option{scan.WithPrecompile()}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			engine := new(recordingEngine)
+			s, err := scan.New(cfg, append(tc.options, scan.WithRegexEngine(engine))...)
+			require.NoError(t, err)
+			for _, raw := range []string{`Vendor(token="é")`, `Vendor(token="éééé")`} {
+				findings := s.ScanString(raw)
+				require.Len(t, findings, 1)
+				require.Equal(t, "source", findings[0].RuleID)
+			}
+			for pattern := range engine.patterns {
+				require.Contains(t, []string{provider, source}, pattern, "a length mismatch should not compile either promotion matcher")
+			}
+			findings := s.ScanString(`Vendor(token="éé")`)
+			require.Len(t, findings, 1)
+			require.Equal(t, "provider", findings[0].RuleID)
+		})
+	}
+}
+
 func TestScanReturnsLazyRegexErrors(t *testing.T) {
 	backendErr := errors.New("backend compilation failed")
 	for _, tc := range []struct {

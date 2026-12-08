@@ -130,23 +130,26 @@ func TestCloudflareAccountIDV1(t *testing.T) {
 	assert.True(t, rule.SkipReport)
 
 	tests := []struct {
-		value string
-		match bool
+		input   string
+		account string
 	}{
-		{value: `account_id=00000000000000000000000000000000`, match: true},
-		{value: `CLOUDFLARE_ACCOUNT_ID=11111111111111111111111111111111`, match: true},
-		{value: `accountId: "22222222222222222222222222222222"`, match: true},
-		{value: `cloudflare account id = 33333333333333333333333333333333`, match: true},
-		{value: `cloudflare_access_key_id=44444444444444444444444444444444`},
+		{input: `account_id=00000000000000000000000000000000`, account: strings.Repeat("0", 32)},
+		{input: `CLOUDFLARE_ACCOUNT_ID=11111111111111111111111111111111`, account: strings.Repeat("1", 32)},
+		{input: `accountId: "22222222222222222222222222222222"`, account: strings.Repeat("2", 32)},
+		{input: `cloudflare account id = 33333333333333333333333333333333`, account: strings.Repeat("3", 32)},
+		{input: `cloudflare_access_key_id=44444444444444444444444444444444`},
 	}
 
+	regex := regexp.MustCompile(rule.Regex)
+	require.Positive(t, rule.ValueGroup)
 	for _, test := range tests {
-		matches := regexp.MustCompile(rule.Regex).FindStringSubmatch(test.value)
-		if !test.match {
-			assert.Empty(t, matches, test.value)
+		matches := regex.FindStringSubmatch(test.input)
+		if test.account == "" {
+			assert.Empty(t, matches, test.input)
 			continue
 		}
-		require.Len(t, matches, 2, test.value)
+		require.Greater(t, len(matches), rule.ValueGroup, test.input)
+		assert.Equal(t, test.account, matches[rule.ValueGroup], test.input)
 	}
 }
 

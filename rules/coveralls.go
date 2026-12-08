@@ -58,7 +58,7 @@ var _ = rulebuilder.Add(config.Rule{
 	ID:          "coveralls-repo-token-coveralls-yml",
 	Confidence:  "medium",
 	Description: "Detected a Coveralls repository token, which may allow uploading coverage reports or viewing private repository coverage data.",
-	Regex:       `\b` + rulebuilder.Assignment([]string{"repo_token"}, `[A-Za-z0-9]{33}`),
+	Regex:       `\b(?i:(?:repo_token)(?:[ \t\w.-]{0,20})[\s'"]{0,3})(?:=|>|:{1,3}=|\|\||:|=>|\?=|,)[\x60'"\s=]{0,5}([A-Za-z0-9]{33})(?:\\?['"\x60]|[\s;)]|\\[nr]|$)`,
 	Path:        `(?i)(?:^|/|!)\.coveralls\.yml$`,
 	Keywords:    []string{"repo_token"},
 	ValidateExpr: `let r = http.post("https://coveralls.io/api/v1/jobs", {"Content-Type": "multipart/form-data; boundary=betterleaks"}, "--betterleaks\r\nContent-Disposition: form-data; name=\"json_file\"; filename=\"json_file.json\"\r\nContent-Type: application/json\r\n\r\n{\"repo_token\": \"" + finding["secret"] + "\", \"source_files\": \"invalid_type_string\"}\r\n--betterleaks--\r\n");

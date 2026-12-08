@@ -54,7 +54,8 @@ newrule:
 	@echo '  go test ./rules -run TestRules/$(NAME)'
 	@echo '  make config'
 
-config/betterleaks.toml: $(wildcard rules/*.go rules/generic/*.go rules/gen/*.go rules/gen/config.tmpl internal/rulebuilder/*.go)
+config/betterleaks.toml: $(wildcard rules/*.go rules/generic/*.go rules/gen/*.go rules/gen/config.tmpl \
+	internal/rulebuilder/*.go internal/assignment/*.go)
 	@$(BOOTSTRAP_CONFIG)
 	go generate ./rules
 	@touch $@ # the generator leaves an unchanged file alone; mark it current

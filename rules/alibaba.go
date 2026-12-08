@@ -38,7 +38,7 @@ var _ = rulebuilder.Add(config.Rule{
 	ID:          "alibaba-secret-key",
 	Confidence:  "high",
 	Description: "Discovered a potential Alibaba Cloud Secret Key, potentially allowing unauthorized operations and data access within Alibaba Cloud.",
-	Regex:       rulebuilder.Assignment([]string{"alibaba", "aliyun", "secret", "key"}, `(?i)[A-Za-z0-9]{30}`),
+	Regex:       rulebuilder.Assignment([]string{"alibaba", "aliyun"}, `(?i)[A-Za-z0-9]{30}`),
 	Keywords:    []string{"alibaba", "aliyun"},
 	Components: []config.Component{
 		{
@@ -57,6 +57,7 @@ var _ = rulebuilder.Add(config.Rule{
 				{Secret: "7jkWdTjKLnSlGddwPR5gBn65PHcZG6", ComponentSets: []map[string]string{{"alibaba-access-key-id": "LTAI8x2NiGqfyJGx7eLDhp12"}}},
 			},
 		},
+		rulebuilder.NoMatch("unqualified secret with Alibaba context", "alibaba\nsecret = 7jkWdTjKLnSlGddwPR5gBn65PHcZG6\nLTAI8x2NiGqfyJGx7eLDhp12"),
 	},
 })
 
@@ -95,7 +96,7 @@ var _ = rulebuilder.Add(config.Rule{
 	ID:          "alibaba-sts-access-key-secret",
 	Confidence:  "high",
 	Description: "Detected an Alibaba Cloud STS AccessKey secret, which may allow temporary Alibaba Cloud API access when paired with an STS AccessKey ID and security token.",
-	Regex:       rulebuilder.Assignment([]string{"alibaba", "aliyun", "secret", "key"}, `(?i)[A-Za-z0-9]{30,64}`),
+	Regex:       rulebuilder.Assignment([]string{`(?:alibaba|aliyun)(?:[_. -]?sts)?`}, `(?i)[A-Za-z0-9]{30,64}`),
 	Keywords:    []string{"alibaba", "aliyun"},
 	Components: []config.Component{
 		{

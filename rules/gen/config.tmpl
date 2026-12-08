@@ -34,6 +34,10 @@ regex = '''{{ . }}'''{{ end -}}
 path = '''{{ . }}'''{{ end -}}
 {{- with $rule.ValueGroup }}
 valueGroup = {{ . }}{{ end -}}
+{{- if $rule.PromoteFromGeneric }}
+promoteFromGeneric = true{{ end -}}
+{{- if $rule.PromoteToSpecific }}
+promoteToSpecific = true{{ end -}}
 {{- if $rule.Specificity }}
 specificity = {{ $rule.Specificity }}
 {{- end -}}

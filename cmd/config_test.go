@@ -365,7 +365,7 @@ func TestConfigShowIDsPropagatesWriteError(t *testing.T) {
 }
 
 func TestConfigShowPreservesTOMLForms(t *testing.T) {
-	configPath := writeTestConfig(t, "[[rules]]\nid = \"test-token\"\nregex = '''unused'''\n")
+	configPath := writeTestConfig(t, "[[rules]]\nid = \"test-token\"\nregex = '''(?P<assignment_identifier>vendor)=(?P<assignment_value>value)'''\nvalueGroup = 2\npromoteFromGeneric = true\npromoteToSpecific = true\n")
 	for _, args := range [][]string{
 		{"config", "show", "--config", configPath},
 		{"config", "show", configPath},
@@ -377,6 +377,9 @@ func TestConfigShowPreservesTOMLForms(t *testing.T) {
 			require.NoError(t, root.Execute())
 			require.Contains(t, stdout.String(), "[[rules]]")
 			require.Contains(t, stdout.String(), "id = 'test-token'")
+			require.Contains(t, stdout.String(), "valueGroup = 2")
+			require.Contains(t, stdout.String(), "promoteFromGeneric = true")
+			require.Contains(t, stdout.String(), "promoteToSpecific = true")
 		})
 	}
 }

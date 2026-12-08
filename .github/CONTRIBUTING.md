@@ -107,9 +107,14 @@ from them.
      `pul-`, which is unique enough for `Token`.
    - `Assignment(names, pattern)` for a credential that is only recognizable
      next to a name, such as `BEAMER_TOKEN = "b_..."`. Beamer's `b_` prefix is
-     not unique enough on its own. Names are case-insensitive regex fragments
-     and should match the rule's `Keywords`: both tell Betterleaks "_at least
-     one of these strings must be present to be considered a leak_".
+      not unique enough on its own. Names are case-insensitive regex fragments
+      and should identify the provider. `Keywords` should include the literal
+      strings used to select the rule. The generator sets `ValueGroup: 2` and
+      enables `PromoteFromGeneric` for reportable assignment rules. `Assignment`
+      provides the two reserved named captures and rejects additional captures.
+      Use `(?:...)` for grouping without capture. For custom captures or
+      boundaries, write a raw `Regex` with `assignment_identifier` and
+      `assignment_value` and set `PromoteFromGeneric` to opt in.
 
    A leading `(?i)` makes the pattern case-insensitive. If a token's prefix has
    more than `3` characters then you could probably get away with `Token`.

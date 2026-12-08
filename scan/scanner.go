@@ -22,6 +22,7 @@ import (
 	"github.com/betterleaks/betterleaks/v2/config"
 	"github.com/betterleaks/betterleaks/v2/fingerprint"
 	"github.com/betterleaks/betterleaks/v2/internal/ahocorasick"
+	"github.com/betterleaks/betterleaks/v2/internal/assignment"
 	"github.com/betterleaks/betterleaks/v2/internal/codec"
 	"github.com/betterleaks/betterleaks/v2/internal/confidence"
 	"github.com/betterleaks/betterleaks/v2/internal/contextwindow"
@@ -54,6 +55,7 @@ type ruleCandidates struct {
 	// Indexes match rulesBySpecificity, preserving rule order without building
 	// a map and sorted slice for every fragment and decode pass.
 	marked      []uint64
+	promotions  []uint64
 	windows     []regexspan.Windows
 	usedWindows []int
 }
@@ -62,9 +64,18 @@ func (c *ruleCandidates) mark(index int) {
 	c.marked[index/64] |= 1 << uint(index%64)
 }
 
+func (c *ruleCandidates) markForPromotion(index int) {
+	c.promotions = c.promotions[:len(c.marked)]
+	c.promotions[index/64] |= 1 << uint(index%64)
+}
+
 // Yield in specificity order, visiting only set bits in each word.
 func (c *ruleCandidates) indexes(yield func(int) bool) {
-	for i, word := range c.marked {
+	yieldRuleIndexes(c.marked, yield)
+}
+
+func yieldRuleIndexes(marked []uint64, yield func(int) bool) {
+	for i, word := range marked {
 		for word != 0 {
 			if !yield(i*64 + bits.TrailingZeros64(word)) {
 				return
@@ -84,6 +95,8 @@ func (c *ruleCandidates) addWindow(index int, raw string, start, end int, plan *
 
 func (c *ruleCandidates) reset() {
 	clear(c.marked)
+	clear(c.promotions)
+	c.promotions = c.promotions[:0]
 	for _, i := range c.usedWindows {
 		c.windows[i].Reset()
 	}
@@ -235,9 +248,11 @@ func New(cfg *config.Config, options ...Option) (*Scanner, error) {
 		}
 	}
 	s.candidatePool.New = func() any {
+		words := (len(s.rulesBySpecificity) + 63) / 64
 		return &ruleCandidates{
-			marked:  make([]uint64, (len(s.rulesBySpecificity)+63)/64),
-			windows: make([]regexspan.Windows, len(s.rulesBySpecificity)),
+			marked:     make([]uint64, words),
+			promotions: make([]uint64, 0, words),
+			windows:    make([]regexspan.Windows, len(s.rulesBySpecificity)),
 		}
 	}
 	exprRuntime.SetTokenCounterProvider(s.tokenCounterInstance)
@@ -538,6 +553,10 @@ func (s *Scanner) detectFragmentWithState(ctx context.Context, fragment sources.
 
 	findings := []report.Finding{}
 	priorFindings := &findingIndex{}
+	// Key by the original finding index: final filtering may discard entries,
+	// and the same value can occur more than once in a fragment.
+	var promotions map[int]promotionCandidate
+	var promotionSpans []valueSpan
 
 	// setup variables to handle different decoding passes
 	currentRaw := fragment.Raw
@@ -553,11 +572,16 @@ ScanLoop:
 			break ScanLoop
 		default:
 			candidates := s.candidatePool.Get().(*ruleCandidates)
+			var pass *promotionPass
 			// Keywords select rules; guards reject hits no match could use.
 			// Keep every eligible location for merging conservative search windows.
 			s.keywordMatcher.Visit(currentRaw, func(patternID, start, end int) bool {
 				for _, ruleIndex := range s.keywordRuleIndexes[patternID] {
 					rule := &s.rulesBySpecificity[ruleIndex]
+					if rule.promotion != nil {
+						// Direct-match guards do not apply to structured contexts.
+						candidates.markForPromotion(ruleIndex)
+					}
 					if rule.guard == nil || rule.guard.possible(currentRaw, start, end) {
 						candidates.mark(ruleIndex)
 					} else if rule.guard.narrowsWindows() {
@@ -576,6 +600,9 @@ ScanLoop:
 			// Always include rules that have no keywords.
 			for _, ruleIndex := range s.noKeywordIndexes {
 				candidates.mark(ruleIndex)
+				if s.rulesBySpecificity[ruleIndex].promotion != nil {
+					candidates.markForPromotion(ruleIndex)
+				}
 			}
 
 		RulesLoop:
@@ -597,12 +624,17 @@ ScanLoop:
 						continue
 					}
 					detection.spans = candidates.windows[ruleIndex].Spans
+					detection.valueSpans = nil
+					if rule.rule.PromoteToSpecific && len(candidates.promotions) != 0 {
+						promotionSpans = promotionSpans[:0]
+						detection.valueSpans = &promotionSpans
+					}
 					ruleFindings, err := s.detectFragmentWithRuleTimed(ruleTimings, fragment, currentRaw, rule, encodedSegments, priorFindings, &detection)
 					if err != nil {
 						detectionErr = err
 						break RulesLoop
 					}
-					for _, finding := range ruleFindings {
+					for i, finding := range ruleFindings {
 						if !confidence.Meets(finding.Confidence, s.minimumConfidence) {
 							continue
 						}
@@ -615,9 +647,22 @@ ScanLoop:
 						if finding.Match.Value != "" {
 							finding.Match.Fingerprint = fingerprint.Format(hash)
 						}
+						findingIndex := len(findings)
 						findings = append(findings, finding)
 						priorFindings.findings = findings
-						priorFindings.add(len(findings) - 1)
+						priorFindings.add(findingIndex)
+						if detection.valueSpans == nil || finding.Match.Value == "" {
+							continue
+						}
+						if pass == nil {
+							pass = &promotionPass{
+								raw: currentRaw, encoded: encodedSegments, rules: slices.Clone(candidates.promotions),
+							}
+						}
+						if promotions == nil {
+							promotions = make(map[int]promotionCandidate)
+						}
+						promotions[findingIndex] = promotionCandidate{pass: pass, value: promotionSpans[i]}
 					}
 				}
 			}
@@ -645,7 +690,15 @@ ScanLoop:
 			}
 		}
 	}
-	findings = s.filterIndexed(findings, priorFindings)
+	var promote func(int, *report.Finding)
+	if len(promotions) != 0 {
+		promote = func(i int, finding *report.Finding) {
+			if candidate, ok := promotions[i]; ok && ctx.Err() == nil {
+				s.promoteFinding(ruleTimings, fragment, detection.lineOffsets, finding, candidate)
+			}
+		}
+	}
+	findings = s.filterIndexed(findings, priorFindings, promote)
 	detachFindingText(findings)
 	return findings, detectionErr
 }
@@ -695,9 +748,11 @@ func detachFindingText(findings []report.Finding) {
 // Component matches may use skipReport rules, but do not expand components again.
 // The zero value describes a normal top-level match.
 type detectionState struct {
-	spans       []regexspan.Span
-	component   bool
-	lineOffsets []int
+	spans        []regexspan.Span
+	component    bool
+	lineOffsets  []int
+	valueSpans   *[]valueSpan // Optional output, in the same order as the findings.
+	confirmation *valueSpan
 }
 
 func (s *Scanner) detectFragmentWithRuleTimed(ruleTimings *ruletiming.Collector,
@@ -749,6 +804,17 @@ func snapshotRules(cfg *config.Config, engine blregexp.Engine) ([]compiledRule, 
 			compiled.regex, err = blregexp.CompileWithEngine(rule.Regex, engine)
 			if err != nil {
 				return nil, nil, fmt.Errorf("compile rule %q regex: %w", rule.ID, err)
+			}
+			if rule.ValueGroup == 0 || rule.PromoteFromGeneric && !rule.SkipReport {
+				identifier, value := assignment.Captures(parsed)
+				if identifier != nil && value != nil {
+					if rule.ValueGroup == 0 {
+						compiled.rule.ValueGroup = value.Cap
+					}
+					if rule.PromoteFromGeneric && !rule.SkipReport {
+						compiled.promotion = newAssignmentPromotion(identifier, value, engine)
+					}
+				}
 			}
 		}
 		if rule.Path != "" {
@@ -831,6 +897,8 @@ func (s *Scanner) detectFragmentWithRule(ruleTimings *ruletiming.Collector,
 		}
 	}
 
+	regex := r.regex
+	valueGroup := r.rule.ValueGroup
 	var matches [][]int
 	find := func(raw string) ([][]int, error) {
 		if r.span != nil && r.span.RequiredByte != 0 && strings.IndexByte(raw, r.span.RequiredByte) < 0 {
@@ -844,7 +912,15 @@ func (s *Scanner) detectFragmentWithRule(ruleTimings *ruletiming.Collector,
 		}
 		return r.regex.FindAllStringIndex(raw, -1), nil
 	}
-	if len(state.spans) == 0 {
+	if state.confirmation != nil {
+		var err error
+		regex, err = r.promotion.context()
+		if err != nil {
+			return nil, fmt.Errorf("compile rule %q structured context: %w", r.rule.ID, err)
+		}
+		valueGroup = confirmationValueGroup
+		matches = confirmationMatches(regex, currentRaw, *state.confirmation)
+	} else if len(state.spans) == 0 {
 		var err error
 		matches, err = find(currentRaw)
 		if err != nil {
@@ -872,14 +948,22 @@ func (s *Scanner) detectFragmentWithRule(ruleTimings *ruletiming.Collector,
 		return findings, nil
 	}
 	var names []string
-	if r.regex.NumSubexp() > 0 {
-		names = r.regex.SubexpNames()
+	if regex.NumSubexp() > 0 {
+		names = regex.SubexpNames()
 	}
 
 	for _, indexes := range matches {
 		matchIndex := indexes[:2]
 		secret := strings.Trim(currentRaw[matchIndex[0]:matchIndex[1]], "\n")
 		filterMatchStartIdx, filterMatchEndIdx := matchIndex[0], matchIndex[1]
+		var value valueSpan
+		if state.valueSpans != nil {
+			start := filterMatchStartIdx
+			for start < filterMatchEndIdx && currentRaw[start] == '\n' {
+				start++
+			}
+			value = valueSpan{start, start + len(secret)}
+		}
 
 		var encodings []string
 		var decodeDepth int
@@ -969,27 +1053,23 @@ func (s *Scanner) detectFragmentWithRule(ruleTimings *ruletiming.Collector,
 		// is trimmed or mapped back to encoded source bytes. Rematching the
 		// extracted text would change anchor and boundary semantics.
 		if len(indexes) > 2 {
-			if r.rule.ValueGroup > 0 {
-				group := 2 * r.rule.ValueGroup
-				if group+1 >= len(indexes) {
-					// Config validation should prevent this
-					continue
-				}
+			group := valueCaptureIndex(indexes, valueGroup)
+			if group < 0 {
+				// Config validation should prevent this.
+				continue
+			}
+			if group > 0 {
 				finding.Match.Value = ""
 				if start, end := indexes[group], indexes[group+1]; start >= 0 {
 					finding.Match.Value = currentRaw[start:end]
-				}
-			} else {
-				for group := 2; group < len(indexes); group += 2 {
-					if start, end := indexes[group], indexes[group+1]; start >= 0 && end > start {
-						finding.Match.Value = currentRaw[start:end]
-						break
-					}
+					value = valueSpan{start, end}
 				}
 			}
 
 			for i, name := range names {
-				if i == 0 || name == "" {
+				// Assignment's reserved captures are structural. Other named
+				// captures are still available to filters and reports.
+				if i == 0 || name == "" || name == assignment.IdentifierName || name == assignment.ValueName {
 					continue
 				}
 				start, end := indexes[2*i], indexes[2*i+1]
@@ -1070,15 +1150,33 @@ func (s *Scanner) detectFragmentWithRule(ruleTimings *ruletiming.Collector,
 		if finding.Match.Value != "" {
 			finding.Match.Entropy = json.Number(fmt.Sprintf("%#.3g", exprruntime.ShannonEntropy(finding.Match.Value)))
 		}
+		if state.valueSpans != nil {
+			*state.valueSpans = append(*state.valueSpans, value)
+		}
 		findings = append(findings, finding)
 	}
-
-	// Handle component rules (multi-part rules).
-	if state.component || len(r.components) == 0 {
+	if len(findings) == 0 || state.component || len(r.components) == 0 {
 		return findings, nil
 	}
-
 	return s.processComponents(ruleTimings, fragment, currentRaw, r, encodedSegments, findings, state)
+}
+
+// valueCaptureIndex is the offset into a submatch index slice, or -1 if an
+// explicit group is out of range. Zero selects the whole match.
+func valueCaptureIndex(indexes []int, valueGroup int) int {
+	if valueGroup > 0 {
+		group := 2 * valueGroup
+		if group+1 >= len(indexes) {
+			return -1
+		}
+		return group
+	}
+	for group := 2; group < len(indexes); group += 2 {
+		if indexes[group] >= 0 && indexes[group+1] > indexes[group] {
+			return group
+		}
+	}
+	return 0
 }
 
 // Keep the unkeyed conversion separate: passing it through HMAC would make
@@ -1092,10 +1190,6 @@ func (s *Scanner) valueFingerprint(value string) fingerprint.Hash {
 
 // processComponents attaches nearby component matches and enforces required components.
 func (s *Scanner) processComponents(ruleTimings *ruletiming.Collector, fragment sources.Fragment, currentRaw string, r *compiledRule, encodedSegments []*codec.EncodedSegment, primaryFindings []report.Finding, state *detectionState) ([]report.Finding, error) {
-	if len(primaryFindings) == 0 {
-		return primaryFindings, nil
-	}
-
 	allComponentFindings := make([][]report.Finding, len(r.components))
 	componentState := detectionState{component: true, lineOffsets: state.lineOffsets}
 	for i, component := range r.components {
@@ -1106,10 +1200,9 @@ func (s *Scanner) processComponents(ruleTimings *ruletiming.Collector, fragment 
 			return nil, err
 		}
 	}
-
 	var finalFindings []report.Finding
 nextPrimary:
-	for _, primaryFinding := range primaryFindings {
+	for primaryIndex, primaryFinding := range primaryFindings {
 		var componentFindings []report.ComponentFinding
 		for i, component := range r.components {
 			before := len(componentFindings)
@@ -1137,9 +1230,15 @@ nextPrimary:
 				continue nextPrimary
 			}
 		}
-
 		primaryFinding.ComponentSets, primaryFinding.ComponentSetsTruncated = buildComponentSets(componentFindings, maxComponentSets)
+		if state.valueSpans != nil {
+			// Keep captured offsets aligned with the findings that survive.
+			(*state.valueSpans)[len(finalFindings)] = (*state.valueSpans)[primaryIndex]
+		}
 		finalFindings = append(finalFindings, primaryFinding)
+	}
+	if state.valueSpans != nil {
+		*state.valueSpans = (*state.valueSpans)[:len(finalFindings)]
 	}
 	return finalFindings, nil
 }
@@ -1242,10 +1341,10 @@ func (s *Scanner) filterPathFinding(r *compiledRule, finding *report.Finding) bo
 
 // filter will dedupe and redact findings
 func (s *Scanner) filter(findings []report.Finding) []report.Finding {
-	return s.filterIndexed(findings, newFindingIndex(findings))
+	return s.filterIndexed(findings, newFindingIndex(findings), nil)
 }
 
-func (s *Scanner) filterIndexed(findings []report.Finding, index *findingIndex) []report.Finding {
+func (s *Scanner) filterIndexed(findings []report.Finding, index *findingIndex, promote func(int, *report.Finding)) []report.Finding {
 	// Collect every component finding's (rule, line, secret) identity so the
 	// corresponding top-level finding can be suppressed.
 	componentSet := make(map[string]struct{})
@@ -1258,7 +1357,7 @@ func (s *Scanner) filterIndexed(findings []report.Finding, index *findingIndex) 
 	}
 
 	var retFindings []report.Finding
-	for _, f := range findings {
+	for i, f := range findings {
 		include := true
 
 		// Skip findings already surfaced as the same rule's component of a
@@ -1272,6 +1371,11 @@ func (s *Scanner) filterIndexed(findings []report.Finding, index *findingIndex) 
 		}
 
 		if include {
+			// A replacement can change the emitted finding, never the original
+			// findings used for specificity or component suppression.
+			if promote != nil {
+				promote(i, &f)
+			}
 			retFindings = append(retFindings, f)
 		}
 	}

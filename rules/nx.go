@@ -28,7 +28,7 @@ var _ = rulebuilder.Add(config.Rule{
 	ID:          "nx-cloud-access-token-nx-json",
 	Confidence:  "high",
 	Description: "Detected an Nx Cloud access token, which may allow access to remote computation caching and workspace task execution in Nx Cloud.",
-	Regex:       `\b` + rulebuilder.Assignment([]string{"accesstoken"}, `(?:[A-Za-z0-9+/=]{64}|[A-Za-z0-9+/=]{56})`),
+	Regex:       `\b(?i:(?:accesstoken)(?:[ \t\w.-]{0,20})[\s'"]{0,3})(?:=|>|:{1,3}=|\|\||:|=>|\?=|,)[\x60'"\s=]{0,5}((?:[A-Za-z0-9+/=]{64}|[A-Za-z0-9+/=]{56}))(?:\\?['"\x60]|[\s;)]|\\[nr]|$)`,
 	Path:        `(?i)(?:^|/)nx\.json$`,
 	Keywords:    []string{"accesstoken"},
 	ValidateExpr: `let r = http.get("https://cloud.nx.app/nx-cloud/data/v1/cipes?" + "limit=1", {"Authorization": "Bearer " + finding["secret"], "User-Agent": "Go-http-client/1.1"});
