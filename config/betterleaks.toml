@@ -6373,12 +6373,71 @@ entropy(finding["secret"]) < 4.0 || tokenRatio(finding["secret"]) >= 2.5
 # ──────────────────────────────────────────────────────────────────────────────
 [[rules]]
 id = "infracost-api-token"
-description = "Detected an Infracost API Token, risking unauthorized access to cloud cost estimation tools and financial data."
-regex = '''\b(ico-[a-zA-Z0-9]{32})(?:\\?['"\x60]|[\s;)]|\\[nr]|$)'''
+description = "Detected an Infracost CLI v2 or service account API token, which may grant access to cloud cost estimates or organization settings."
+regex = '''\b(ics_v1_[A-Za-z0-9]{22}_[A-Za-z0-9]{49})(?:\\?['"\x60]|[\s;)]|\\[nr]|$)'''
 confidence = "high"
-keywords = ["ico-"]
+keywords = ["ics_v1_"]
+validate = '''
+let r = http.get("https://api.infracost.io/v1/orgs/betterleaks-validation/guardrails?page%5Bsize%5D=1", {
+  "Authorization": "Bearer " + finding["secret"],
+  "Accept": "application/json"
+});
+let cloudError = r.json?.error;
+(r.status == 403 && cloudError == "Forbidden: this endpoint is only available to API service accounts") ||
+  (r.status == 404 && cloudError == "Organization not found") ||
+  (r.status == 200 && type(r.json?.data) == "array") ? {"result": "valid"} :
+  r.status == 401 && cloudError == "Unauthorized: this endpoint is only available to authenticated API service accounts" ?
+    {"result": "invalid", "reason": "Unauthorized"} :
+  validate.unknown(r)
+'''
 filter = '''
 entropy(finding["secret"]) <= 3.0
+'''
+
+# ──────────────────────────────────────────────────────────────────────────────
+# infracost-legacy-cli-token
+# ──────────────────────────────────────────────────────────────────────────────
+[[rules]]
+id = "infracost-legacy-cli-token"
+description = "Detected an Infracost CLI v0.1 token, which may grant access to the Cloud Pricing API."
+regex = '''\b(ico-[A-Za-z0-9]{32})(?:\\?['"\x60]|[\s;)]|\\[nr]|$)'''
+confidence = "high"
+keywords = ["ico-"]
+validate = '''
+let r = http.post("https://pricing.api.infracost.io/graphql", {
+  "X-Api-Key": finding["secret"],
+  "Content-Type": "application/json"
+}, '{"query":"query { __typename }"}');
+r.status == 200 && r.json?.data?.__typename == "Query" ? {"result": "valid"} :
+  r.status in [401, 403] && r.json?.error_code == "invalid_api_key" ? {"result": "invalid", "reason": "Unauthorized"} :
+  validate.unknown(r)
+'''
+filter = '''
+entropy(finding["secret"]) <= 3.0
+'''
+
+# ──────────────────────────────────────────────────────────────────────────────
+# infracost-mcp-token
+# ──────────────────────────────────────────────────────────────────────────────
+[[rules]]
+id = "infracost-mcp-token"
+description = "Detected an Infracost MCP token, which may expose Infracost Cloud data and allow actions as the token owner."
+regex = '''\b(infracost_mcp_[A-Za-z0-9_-]{43})(?:\\?['"\x60]|[\s;)]|\\[nr]|$)'''
+confidence = "high"
+keywords = ["infracost_mcp_"]
+validate = '''
+let r = http.post("https://mcp.infracost.io", {
+  "Authorization": "Bearer " + finding["secret"],
+  "Content-Type": "application/json",
+  "Accept": "application/json, text/event-stream"
+}, "{}");
+let message = lower(r.body);
+r.status == 400 && (message contains "malformed payload") ? {"result": "valid"} :
+  r.status == 401 && (message contains "unauthorized") ? {"result": "invalid", "reason": "Unauthorized"} :
+  validate.unknown(r)
+'''
+filter = '''
+entropy(finding["secret"]) < 3.0
 '''
 
 # ──────────────────────────────────────────────────────────────────────────────
